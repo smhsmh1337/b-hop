@@ -33,6 +33,8 @@ namespace
         float crouchSpeedBoost = 32.0f;    // бонус за приземление в приседе
         float crouchBoostMult = 1.0f;
         float crouchBoostCooldown = 0.0f;  // минимум прыжков между бонусами
+        float jumpWindowMs = 75.0f;  // окно на следующий прыжок после приземления
+        float showTiming = 1.0f;     // показывать своё время на экране
         float ramDamage = 5.0f, ramDamageMult = 0.3f;
         float ramSpeedThreshold = 220.0f, ramSpeedReduction = 0.5f;
         float enableAutoBhop = 0.0f, disableFallDamage = 0.0f, enableRam = 0.0f;
@@ -61,6 +63,8 @@ namespace
         { "minHeightLaunch", &cfg.minHeightLaunch, Type::Float },
         { "heightLaunchMult", &cfg.heightLaunchMult, Type::Float },
         { "launchWindow", &cfg.launchWindow, Type::Float },
+        { "jumpWindowMs", &cfg.jumpWindowMs, Type::Float },
+        { "showTiming", &cfg.showTiming, Type::Bool },
         { "crouchSpeedBoost", &cfg.crouchSpeedBoost, Type::Float },
         { "crouchBoostMult", &cfg.crouchBoostMult, Type::Float },
         { "misstepAllowed", &cfg.misstepAllowed, Type::Int },
@@ -206,6 +210,43 @@ namespace
         }
     }
 
+    bool waitingJump = false;  // приземлились и ждём следующий прыжок
+    float groundTime = 0.0f;   // секунд на земле после приземления
+
+    void TrackTiming(RE::PlayerCharacter* a_player, float a_delta)
+    {
+        static bool wasInAir = false;
+        auto* controller = a_player->GetCharController();
+        if (!controller) return;
+        const auto state = controller->context.currentState;
+        const bool inAir = state == RE::hkpCharacterStateType::kInAir ||
+                           state == RE::hkpCharacterStateType::kJumping;
+
+        if (inAir) {
+            waitingJump = false;
+        } else if (wasInAir) {
+            waitingJump = true;
+            groundTime = 0.0f;
+        } else if (waitingJump) {
+            groundTime += a_delta;
+            // ещё 0.5 с ждём, чтобы показать, насколько вы опоздали
+            if (groundTime * 1000.0f > cfg.jumpWindowMs) Reset(a_player);
+            if (groundTime > cfg.jumpWindowMs / 1000.0f + 0.5f) waitingJump = false;
+        }
+        wasInAir = inAir;
+    }
+
+    void ShowTiming()
+    {
+        if (!waitingJump) return;
+        waitingJump = false;
+        if (cfg.showTiming == 0.0f) return;
+        const int ms = static_cast<int>(groundTime * 1000.0f);
+        std::string text = "Bhop: " + std::to_string(ms) + " ms";
+        text += ms <= cfg.jumpWindowMs ? " - OK" : " - late";
+        RE::DebugNotification(text.c_str());
+    }
+
     // Запоминает высоту падения; буст выдаётся только следующим прыжком вовремя
     void TrackFall(RE::PlayerCharacter* a_player, float a_delta)
     {
@@ -303,7 +344,7 @@ namespace
             const auto& tag = a_event->tag;
 
             if (tag == "JumpUp") {
-                missteps = 0;
+                ShowTiming();
                 jumpStart = player->GetPosition();
                 swing = 0.0f;
                 if (launchTimer > 0.0f && pendingBoost > 0.0f) {
@@ -315,8 +356,6 @@ namespace
                 Add(player, 0.0f);
             } else if (tag == "JumpDown") {
                 CrouchBonus(player);
-            } else if (tag == "FootLeft" || tag == "FootRight" || tag == "JumpLandEnd") {
-                if (++missteps >= static_cast<int>(cfg.misstepAllowed)) Reset(player);
             }
             return RE::BSEventNotifyControl::kContinue;
         }
@@ -329,6 +368,7 @@ namespace
         {
             func(a_player, a_delta);
             TrackMouse(a_player);
+            TrackTiming(a_player, a_delta);
             TrackFall(a_player, a_delta);
 
             static RE::NiPoint3 last;
