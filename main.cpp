@@ -178,25 +178,6 @@ namespace
     int missteps = 0;
     int stillFrames = 0;
     RE::NiPoint3 jumpStart;
-    float turned = 0.0f;  // на сколько радиан повернулись за прыжок
-
-    // Копит поворот взгляда, пока игрок в воздухе
-    void TrackMouse(RE::PlayerCharacter* a_player)
-    {
-        static float lastYaw = 0.0f;
-        const float yaw = a_player->data.angle.z;
-        const float turn = std::remainder(yaw - lastYaw, 6.2831853f);
-        lastYaw = yaw;
-
-        auto* controller = a_player->GetCharController();
-        if (!controller) return;
-        const auto state = controller->context.currentState;
-        if (state == RE::hkpCharacterStateType::kInAir ||
-            state == RE::hkpCharacterStateType::kJumping) {
-            turned += turn;
-        }
-    }
-
     float pendingBoost = 0.0f;  // буст, ждущий следующего прыжка
     float launchTimer = 0.0f;   // сколько ещё секунд он доступен
 
@@ -223,19 +204,6 @@ namespace
             speed = baseSpeed;
             Apply(a_player);
         }
-    }
-
-    // Бонус зависит от того, насколько повернули мышь за прыжок
-    void Strafe(RE::PlayerCharacter* a_player)
-    {
-        const auto pos = a_player->GetPosition();
-        const float dx = pos.x - jumpStart.x;
-        const float dy = pos.y - jumpStart.y;
-        const float angle = std::abs(turned) * 57.29578f;
-        turned = 0.0f;
-        if (dx * dx + dy * dy < 1.0f || angle < cfg.minStrafeAngle) return;
-        const float used = std::min(angle, cfg.maxStrafeAngle) - cfg.strafeDeadzone;
-        Add(a_player, cfg.strafeSpeedMult * cfg.globalSpeedMult * std::max(used, 0.0f) / 3.0f);
     }
 
     // Запоминает высоту падения; буст выдаётся только следующим прыжком вовремя
@@ -276,6 +244,47 @@ namespace
         crouchWait = static_cast<int>(cfg.crouchBoostCooldown);
     }
 
+    float swing = 0.0f;  // текущий поворот в одну сторону, радианы
+
+    // Выдаёт бонус за законченный стрейф
+    void FinishStrafe(RE::PlayerCharacter* a_player)
+    {
+        const float angle = std::abs(swing) * 57.29578f;
+        swing = 0.0f;
+        const auto pos = a_player->GetPosition();
+        const float dx = pos.x - jumpStart.x;
+        const float dy = pos.y - jumpStart.y;
+        if (dx * dx + dy * dy < 1.0f || angle < cfg.minStrafeAngle) return;
+        const float used = std::max(std::min(angle, cfg.maxStrafeAngle) - cfg.strafeDeadzone, 0.0f);
+        const float bonus = cfg.strafeSpeedMult * cfg.globalSpeedMult * used / 3.0f;
+        speed = std::min(speed + bonus, cfg.maxSpeed);
+        Apply(a_player);
+    }
+
+    // Следит за мышью в воздухе: смена направления начинает новый стрейф
+    void TrackMouse(RE::PlayerCharacter* a_player)
+    {
+        static float lastYaw = 0.0f;
+        const float yaw = a_player->data.angle.z;
+        const float turn = std::remainder(yaw - lastYaw, 6.2831853f);
+        lastYaw = yaw;
+
+        auto* controller = a_player->GetCharController();
+        if (!controller) return;
+        const auto state = controller->context.currentState;
+        if (state != RE::hkpCharacterStateType::kInAir &&
+            state != RE::hkpCharacterStateType::kJumping) {
+            if (swing != 0.0f) FinishStrafe(a_player);
+            return;
+        }
+
+        if (turn * swing < 0.0f) {
+            if (std::abs(turn) < 0.008f) return;  // мелкое дрожание мыши
+            FinishStrafe(a_player);
+        }
+        swing += turn;
+    }
+
     class AnimSink : public RE::BSTEventSink<RE::BSAnimationGraphEvent>
     {
     public:
@@ -296,7 +305,7 @@ namespace
             if (tag == "JumpUp") {
                 missteps = 0;
                 jumpStart = player->GetPosition();
-                turned = 0.0f;
+                swing = 0.0f;
                 if (launchTimer > 0.0f && pendingBoost > 0.0f) {
                     Add(player, pendingBoost);
                 }
@@ -305,7 +314,6 @@ namespace
             } else if (tag == "JumpFall") {
                 Add(player, 0.0f);
             } else if (tag == "JumpDown") {
-                Strafe(player);
                 CrouchBonus(player);
             } else if (tag == "FootLeft" || tag == "FootRight" || tag == "JumpLandEnd") {
                 if (++missteps >= static_cast<int>(cfg.misstepAllowed)) Reset(player);
