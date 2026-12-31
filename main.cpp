@@ -196,6 +196,7 @@ namespace
 
     bool waitingJump = false;  // приземлились и ждём следующий прыжок
     float groundTime = 0.0f;   // секунд на земле после приземления
+    float takeoffGrace = 0.0f; // время на отрыв от земли после нажатия прыжка
 
     float RecoveryMs()
     {
@@ -213,13 +214,23 @@ namespace
 
         if (inAir) {
             waitingJump = false;
-        } else if (wasInAir) {
-            waitingJump = true;
             groundTime = 0.0f;
-        } else if (waitingJump) {
-            groundTime += a_delta;
-            // ещё 0.5 с ждём, чтобы показать, насколько вы опоздали
-            if (groundTime * 1000.0f > RecoveryMs()) Reset(a_player);
+            takeoffGrace = 0.0f;
+        } else {
+            if (wasInAir) {
+                waitingJump = true;
+                groundTime = 0.0f;
+            } else {
+                groundTime += a_delta;
+            }
+            takeoffGrace = std::max(takeoffGrace - a_delta, 0.0f);
+
+            // Не зависит от событий анимации: долго на земле = разгона нет
+            if (takeoffGrace == 0.0f && speed > baseSpeed &&
+                groundTime * 1000.0f > RecoveryMs()) {
+                Reset(a_player);
+                if (cfg.showTiming != 0.0f) RE::DebugNotification("Bhop: reset");
+            }
             if (groundTime > RecoveryMs() / 1000.0f + 0.5f) waitingJump = false;
         }
         wasInAir = inAir;
@@ -345,6 +356,7 @@ namespace
 
             if (tag == "JumpUp") {
                 CheckTiming(player);
+                takeoffGrace = 0.4f;
                 jumpStart = player->GetPosition();
                 swing = 0.0f;
                 if (launchTimer > 0.0f && pendingBoost > 0.0f) {
