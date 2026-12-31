@@ -34,6 +34,8 @@ namespace
         float crouchBoostMult = 1.0f;
         float crouchBoostCooldown = 0.0f;  // минимум прыжков между бонусами
         float jumpWindowMs = 75.0f;  // окно на следующий прыжок после приземления
+        float recoveryMult = 1.4f;     // recovery = jumpWindowMs * recoveryMult
+        float recoveryPenalty = 0.2f;  // какую долю скорости отнять
         float showTiming = 1.0f;     // показывать своё время на экране
         float ramDamage = 5.0f, ramDamageMult = 0.3f;
         float ramSpeedThreshold = 220.0f, ramSpeedReduction = 0.5f;
@@ -64,6 +66,8 @@ namespace
         { "heightLaunchMult", &cfg.heightLaunchMult, Type::Float },
         { "launchWindow", &cfg.launchWindow, Type::Float },
         { "jumpWindowMs", &cfg.jumpWindowMs, Type::Float },
+        { "recoveryMult", &cfg.recoveryMult, Type::Float },
+        { "recoveryPenalty", &cfg.recoveryPenalty, Type::Float },
         { "showTiming", &cfg.showTiming, Type::Bool },
         { "crouchSpeedBoost", &cfg.crouchSpeedBoost, Type::Float },
         { "crouchBoostMult", &cfg.crouchBoostMult, Type::Float },
@@ -213,6 +217,11 @@ namespace
     bool waitingJump = false;  // приземлились и ждём следующий прыжок
     float groundTime = 0.0f;   // секунд на земле после приземления
 
+    float RecoveryMs()
+    {
+        return cfg.jumpWindowMs * std::max(cfg.recoveryMult, 1.0f);
+    }
+
     void TrackTiming(RE::PlayerCharacter* a_player, float a_delta)
     {
         static bool wasInAir = false;
@@ -230,20 +239,31 @@ namespace
         } else if (waitingJump) {
             groundTime += a_delta;
             // ещё 0.5 с ждём, чтобы показать, насколько вы опоздали
-            if (groundTime * 1000.0f > cfg.jumpWindowMs) Reset(a_player);
-            if (groundTime > cfg.jumpWindowMs / 1000.0f + 0.5f) waitingJump = false;
+            if (groundTime * 1000.0f > RecoveryMs()) Reset(a_player);
+            if (groundTime > RecoveryMs() / 1000.0f + 0.5f) waitingJump = false;
         }
         wasInAir = inAir;
     }
 
-    void ShowTiming()
+    // Проверяет тайминг в момент прыжка
+    void CheckTiming(RE::PlayerCharacter* a_player)
     {
         if (!waitingJump) return;
         waitingJump = false;
+        const float ms = groundTime * 1000.0f;
+        const char* result = " - OK";
+
+        if (ms > RecoveryMs()) {
+            result = " - late";  // скорость уже сброшена
+        } else if (ms > cfg.jumpWindowMs) {
+            result = " - recovery";
+            // штраф, но не ниже обычной скорости персонажа
+            speed = std::max(speed * (1.0f - cfg.recoveryPenalty), baseSpeed);
+            Apply(a_player);
+        }
+
         if (cfg.showTiming == 0.0f) return;
-        const int ms = static_cast<int>(groundTime * 1000.0f);
-        std::string text = "Bhop: " + std::to_string(ms) + " ms";
-        text += ms <= cfg.jumpWindowMs ? " - OK" : " - late";
+        const std::string text = "Bhop: " + std::to_string(static_cast<int>(ms)) + " ms" + result;
         RE::DebugNotification(text.c_str());
     }
 
@@ -344,7 +364,7 @@ namespace
             const auto& tag = a_event->tag;
 
             if (tag == "JumpUp") {
-                ShowTiming();
+                CheckTiming(player);
                 jumpStart = player->GetPosition();
                 swing = 0.0f;
                 if (launchTimer > 0.0f && pendingBoost > 0.0f) {
