@@ -1,5 +1,7 @@
+#define NOMINMAX
 #include <RE/Skyrim.h>
 #include <SKSE/SKSE.h>
+#include "SKSEMenuFramework.h"
 
 #include <algorithm>
 #include <cmath>
@@ -26,7 +28,6 @@ namespace
         float maxStrafeAngle = 95.0f;
         float strafeDeadzone = 15.0f;
         float strafeSpeedMult = 0.5f;
-        float misstepAllowed = 3.0f;
         float minHeightLaunch = 140.0f;  // с какой высоты падения есть буст
         float heightLaunchMult = 0.2f;   // скорость за единицу высоты
         float launchWindow = 0.4f;       // секунд после приземления на прыжок
@@ -37,10 +38,6 @@ namespace
         float recoveryMult = 1.4f;     // recovery = jumpWindowMs * recoveryMult
         float recoveryPenalty = 0.2f;  // какую долю скорости отнять
         float showTiming = 1.0f;     // показывать своё время на экране
-        float ramDamage = 5.0f, ramDamageMult = 0.3f;
-        float ramSpeedThreshold = 220.0f, ramSpeedReduction = 0.5f;
-        float enableAutoBhop = 0.0f, disableFallDamage = 0.0f, enableRam = 0.0f;
-        float enableJumpFeedback = 0.0f, enableFovZoom = 0.0f, enableTremble = 0.0f;
     } cfg;
 
     enum class Type { Float, Int, Bool };
@@ -52,7 +49,7 @@ namespace
         Type type;
     };
 
-    // Все настройки: имена те же, что в .json и в MCM
+    // Все настройки: имена те же, что в .json
     const Entry entries[] = {
         { "globalSpeedMult", &cfg.globalSpeedMult, Type::Float },
         { "maxSpeed", &cfg.maxSpeed, Type::Float },
@@ -71,18 +68,7 @@ namespace
         { "showTiming", &cfg.showTiming, Type::Bool },
         { "crouchSpeedBoost", &cfg.crouchSpeedBoost, Type::Float },
         { "crouchBoostMult", &cfg.crouchBoostMult, Type::Float },
-        { "misstepAllowed", &cfg.misstepAllowed, Type::Int },
         { "crouchBoostCooldown", &cfg.crouchBoostCooldown, Type::Int },
-        { "ramDamage", &cfg.ramDamage, Type::Float },
-        { "ramDamageMult", &cfg.ramDamageMult, Type::Float },
-        { "ramSpeedThreshold", &cfg.ramSpeedThreshold, Type::Float },
-        { "ramSpeedReduction", &cfg.ramSpeedReduction, Type::Float },
-        { "enableAutoBhop", &cfg.enableAutoBhop, Type::Bool },
-        { "disableFallDamage", &cfg.disableFallDamage, Type::Bool },
-        { "enableRam", &cfg.enableRam, Type::Bool },
-        { "enableJumpFeedback", &cfg.enableJumpFeedback, Type::Bool },
-        { "enableFovZoom", &cfg.enableFovZoom, Type::Bool },
-        { "enableTremble", &cfg.enableTremble, Type::Bool },
     };
 
     constexpr auto kSettingsPath = "Data/SKSE/Plugins/MyBhop.json";
@@ -122,68 +108,63 @@ namespace
         return static_cast<bool>(file);
     }
 
-    // ---- функции, которые вызывает скрипт MCM ----
+    // ---- страница настроек в SKSE Menu Framework ----
 
-    const Entry* Find(const RE::BSFixedString& a_key, Type a_type)
+    void Slider(const char* a_label, float& a_value, float a_min, float a_max)
     {
-        for (const auto& e : entries) {
-            if (e.type == a_type && _stricmp(e.key, a_key.c_str()) == 0) return &e;
-        }
-        return nullptr;
+        ImGuiMCP::SliderFloat(a_label, &a_value, a_min, a_max);
     }
 
-    std::int32_t GetApiVersion(RE::StaticFunctionTag*) { return 1; }
-
-    float GetFloat(RE::StaticFunctionTag*, RE::BSFixedString a_key)
+    void __stdcall RenderMenu()
     {
-        const auto* e = Find(a_key, Type::Float);
-        return e ? *e->value : 0.0f;
+        ImGuiMCP::Text("Speed");
+        Slider("Max speed", cfg.maxSpeed, 100.0f, 1500.0f);
+        Slider("Global multiplier", cfg.globalSpeedMult, 0.0f, 5.0f);
+        Slider("Speed per jump", cfg.baseSpeedBoost, 0.0f, 20.0f);
+        Slider("Speed per jump multiplier", cfg.baseSpeedMult, 0.0f, 5.0f);
+
+        ImGuiMCP::Separator();
+        ImGuiMCP::Text("Mouse strafe");
+        Slider("Strafe strength", cfg.strafeSpeedMult, 0.0f, 3.0f);
+        Slider("Min angle", cfg.minStrafeAngle, 0.0f, 90.0f);
+        Slider("Max angle", cfg.maxStrafeAngle, 30.0f, 180.0f);
+        Slider("Deadzone", cfg.strafeDeadzone, 0.0f, 90.0f);
+
+        ImGuiMCP::Separator();
+        ImGuiMCP::Text("Timing");
+        Slider("Jump window, ms", cfg.jumpWindowMs, 30.0f, 500.0f);
+        Slider("Recovery multiplier", cfg.recoveryMult, 1.0f, 3.0f);
+        Slider("Recovery penalty (0.2 = 20%)", cfg.recoveryPenalty, 0.0f, 1.0f);
+        bool show = cfg.showTiming != 0.0f;
+        if (ImGuiMCP::Checkbox("Show timing", &show)) cfg.showTiming = show ? 1.0f : 0.0f;
+
+        ImGuiMCP::Separator();
+        ImGuiMCP::Text("Fall boost");
+        Slider("Min fall height", cfg.minHeightLaunch, 0.0f, 1000.0f);
+        Slider("Fall boost strength", cfg.heightLaunchMult, 0.0f, 2.0f);
+        Slider("Time to jump, seconds", cfg.launchWindow, 0.05f, 2.0f);
+
+        ImGuiMCP::Separator();
+        ImGuiMCP::Text("Crouch boost");
+        Slider("Crouch bonus", cfg.crouchSpeedBoost, 0.0f, 100.0f);
+        Slider("Crouch multiplier", cfg.crouchBoostMult, 0.0f, 5.0f);
+        Slider("Crouch cooldown, jumps", cfg.crouchBoostCooldown, 0.0f, 20.0f);
+
+        ImGuiMCP::Separator();
+        if (ImGuiMCP::Button("Save")) SaveSettings();
+        if (ImGuiMCP::Button("Reload from file")) LoadSettings();
+        if (ImGuiMCP::Button("Defaults")) cfg = Settings{};
     }
 
-    std::int32_t GetInt(RE::StaticFunctionTag*, RE::BSFixedString a_key)
+    void RegisterMenu()
     {
-        const auto* e = Find(a_key, Type::Int);
-        return e ? static_cast<std::int32_t>(*e->value) : 0;
-    }
-
-    bool GetBool(RE::StaticFunctionTag*, RE::BSFixedString a_key)
-    {
-        const auto* e = Find(a_key, Type::Bool);
-        return e && *e->value != 0.0f;
-    }
-
-    bool Set(const RE::BSFixedString& a_key, Type a_type, float a_value)
-    {
-        const auto* e = Find(a_key, a_type);
-        if (e) *e->value = a_value;
-        return e != nullptr;
-    }
-
-    bool SetFloat(RE::StaticFunctionTag*, RE::BSFixedString a_key, float a_value) { return Set(a_key, Type::Float, a_value); }
-    bool SetInt(RE::StaticFunctionTag*, RE::BSFixedString a_key, std::int32_t a_value) { return Set(a_key, Type::Int, static_cast<float>(a_value)); }
-    bool SetBool(RE::StaticFunctionTag*, RE::BSFixedString a_key, bool a_value) { return Set(a_key, Type::Bool, a_value ? 1.0f : 0.0f); }
-
-    bool Save(RE::StaticFunctionTag*) { return SaveSettings(); }
-    bool Reload(RE::StaticFunctionTag*) { LoadSettings(); return true; }
-
-    bool RegisterFunctions(RE::BSScript::IVirtualMachine* a_vm)
-    {
-        constexpr auto script = "BunnyHopperOfSkyrim";
-        a_vm->RegisterFunction("GetApiVersion", script, GetApiVersion);
-        a_vm->RegisterFunction("GetFloat", script, GetFloat);
-        a_vm->RegisterFunction("GetInt", script, GetInt);
-        a_vm->RegisterFunction("GetBool", script, GetBool);
-        a_vm->RegisterFunction("SetFloat", script, SetFloat);
-        a_vm->RegisterFunction("SetInt", script, SetInt);
-        a_vm->RegisterFunction("SetBool", script, SetBool);
-        a_vm->RegisterFunction("Save", script, Save);
-        a_vm->RegisterFunction("Reload", script, Reload);
-        return true;
+        if (!SKSEMenuFramework::IsInstalled()) return;
+        SKSEMenuFramework::SetSection("My Bhop");
+        SKSEMenuFramework::AddSectionItem("Settings", RenderMenu);
     }
 
     float baseSpeed = 100.0f;   // обычный SpeedMult персонажа
     float speed = 100.0f;       // текущий набранный
-    int missteps = 0;
     int stillFrames = 0;
     RE::NiPoint3 jumpStart;
     float pendingBoost = 0.0f;  // буст, ждущий следующего прыжка
@@ -207,7 +188,6 @@ namespace
 
     void Reset(RE::PlayerCharacter* a_player)
     {
-        missteps = 0;
         if (speed != baseSpeed) {
             speed = baseSpeed;
             Apply(a_player);
@@ -405,6 +385,12 @@ namespace
 
     void OnMessage(SKSE::MessagingInterface::Message* a_msg)
     {
+        // все плагины уже загружены, можно подключаться к меню
+        if (a_msg->type == SKSE::MessagingInterface::kPostLoad) {
+            RegisterMenu();
+            return;
+        }
+
         auto* player = RE::PlayerCharacter::GetSingleton();
         if (!player) return;
 
@@ -416,7 +402,6 @@ namespace
                 auto* p = RE::PlayerCharacter::GetSingleton();
                 baseSpeed = p->AsActorValueOwner()->GetActorValue(RE::ActorValue::kSpeedMult);
                 speed = baseSpeed;
-                missteps = 0;
                 pendingBoost = 0.0f;
                 launchTimer = 0.0f;
                 p->AddAnimationGraphEventSink(AnimSink::Get());
@@ -433,7 +418,6 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 {
     SKSE::Init(a_skse);
     LoadSettings();
-    SKSE::GetPapyrusInterface()->Register(RegisterFunctions);
     REL::Relocation<std::uintptr_t> vtbl{ RE::VTABLE_PlayerCharacter[0] };
     PlayerUpdate::func = vtbl.write_vfunc(0xAD, PlayerUpdate::thunk);
     return SKSE::GetMessagingInterface()->RegisterListener(OnMessage);
