@@ -21,8 +21,6 @@ namespace
     struct Settings
     {
         float globalSpeedMult = 1.0f;
-        float baseSpeedBoost = 1.0f;
-        float baseSpeedMult = 1.0f;
         float maxSpeed = 600.0f;
         float minStrafeAngle = 15.0f;
         float maxStrafeAngle = 95.0f;
@@ -35,6 +33,7 @@ namespace
         float crouchBoostMult = 1.0f;
         float crouchBoostCooldown = 0.0f;  // минимум прыжков между бонусами
         float jumpWindowMs = 75.0f;  // окно на следующий прыжок после приземления
+        float jumpPenalty = 20.0f;    // % скорости за опоздание, один раз
         float groundFriction = 3.0f;  // как быстро гаснет разгон на земле
         float showHud = 1.0f;
         float hudX = 30.0f, hudY = 200.0f;
@@ -53,8 +52,6 @@ namespace
     const Entry entries[] = {
         { "globalSpeedMult", &cfg.globalSpeedMult, Type::Float },
         { "maxSpeed", &cfg.maxSpeed, Type::Float },
-        { "baseSpeedBoost", &cfg.baseSpeedBoost, Type::Float },
-        { "baseSpeedMult", &cfg.baseSpeedMult, Type::Float },
         { "minStrafeAngle", &cfg.minStrafeAngle, Type::Float },
         { "maxStrafeAngle", &cfg.maxStrafeAngle, Type::Float },
         { "strafeDeadzone", &cfg.strafeDeadzone, Type::Float },
@@ -63,6 +60,7 @@ namespace
         { "heightLaunchMult", &cfg.heightLaunchMult, Type::Float },
         { "launchWindow", &cfg.launchWindow, Type::Float },
         { "jumpWindowMs", &cfg.jumpWindowMs, Type::Float },
+        { "jumpPenalty", &cfg.jumpPenalty, Type::Float },
         { "groundFriction", &cfg.groundFriction, Type::Float },
         { "showHud", &cfg.showHud, Type::Bool },
         { "hudX", &cfg.hudX, Type::Float },
@@ -112,13 +110,12 @@ namespace
     // ---- данные для HUD ----
     float hudSpeed = 100.0f;
     float lastJumpMs = 0.0f;
-    const char* lastEvent = "-";
 
     void __stdcall RenderHud()
     {
         if (cfg.showHud == 0.0f || SKSEMenuFramework::IsAnyBlockingWindowOpened()) return;
         const std::string text = "Speed: " + std::to_string(static_cast<int>(hudSpeed)) +
-            "   Jump: " + std::to_string(static_cast<int>(lastJumpMs)) + " ms   " + lastEvent;
+            "   Jump: " + std::to_string(static_cast<int>(lastJumpMs)) + " ms";
         ImGuiMCP::ImDrawListManager::AddText(ImGuiMCP::GetForegroundDrawList(),
             ImGuiMCP::ImVec2{ cfg.hudX, cfg.hudY }, 0xFFFFFFFF, text.c_str());
     }
@@ -135,8 +132,6 @@ namespace
         ImGuiMCP::Text("Speed");
         Slider("Max speed", cfg.maxSpeed, 100.0f, 1500.0f);
         Slider("Global multiplier", cfg.globalSpeedMult, 0.0f, 5.0f);
-        Slider("Speed per jump", cfg.baseSpeedBoost, 0.0f, 20.0f);
-        Slider("Speed per jump multiplier", cfg.baseSpeedMult, 0.0f, 5.0f);
 
         ImGuiMCP::Separator();
         ImGuiMCP::Text("Mouse strafe");
@@ -148,6 +143,7 @@ namespace
         ImGuiMCP::Separator();
         ImGuiMCP::Text("Timing");
         Slider("Jump window, ms", cfg.jumpWindowMs, 30.0f, 500.0f);
+        Slider("Late jump penalty, %", cfg.jumpPenalty, 0.0f, 100.0f);
         Slider("Ground friction", cfg.groundFriction, 0.5f, 15.0f);
         bool show = cfg.showHud != 0.0f;
         if (ImGuiMCP::Checkbox("Show HUD", &show)) cfg.showHud = show ? 1.0f : 0.0f;
@@ -199,8 +195,7 @@ namespace
 
     void Add(RE::PlayerCharacter* a_player, float a_bonus)
     {
-        const float base = cfg.baseSpeedBoost * cfg.baseSpeedMult * cfg.globalSpeedMult;
-        speed = std::min(speed + base + a_bonus, cfg.maxSpeed);
+        speed = std::min(speed + a_bonus, cfg.maxSpeed);
         Apply(a_player);
     }
 
@@ -215,6 +210,7 @@ namespace
     bool waitingJump = false;  // были в воздухе, ждём следующий прыжок
     float groundTime = 0.0f;   // секунд на земле
     float applyTimer = 0.0f;
+    bool penaltyDone = false;
 
     // Как в Quake: после окна разгон плавно гаснет, прыжок сохраняет остаток
     void TrackGround(RE::PlayerCharacter* a_player, float a_delta)
@@ -225,18 +221,29 @@ namespace
         if (state == RE::hkpCharacterStateType::kInAir ||
             state == RE::hkpCharacterStateType::kJumping) {
             waitingJump = true;
+            penaltyDone = false;
             groundTime = 0.0f;
             return;
         }
 
         groundTime += a_delta;
-        if (speed <= baseSpeed || groundTime * 1000.0f <= cfg.jumpWindowMs) return;
+        if (groundTime * 1000.0f <= cfg.jumpWindowMs) return;
+        if (speed <= baseSpeed) {
+            waitingJump = false;  // разгона нет, время прыжка не считаем
+            return;
+        }
+
+        if (!penaltyDone) {
+            penaltyDone = true;
+            const float keep = 1.0f - std::clamp(cfg.jumpPenalty, 0.0f, 100.0f) / 100.0f;
+            speed = std::max(speed * keep, baseSpeed);
+            applyTimer = 0.05f;  // применить сразу
+        }
 
         speed = baseSpeed + (speed - baseSpeed) * std::exp(-cfg.groundFriction * a_delta);
         const bool finished = speed - baseSpeed < 0.5f;
         if (finished) {
             speed = baseSpeed;
-            lastEvent = "friction";
         }
 
         // не чаще 20 раз в секунду, чтобы не дёргать игру каждый кадр
@@ -359,8 +366,6 @@ namespace
                 }
                 pendingBoost = 0.0f;
                 launchTimer = 0.0f;
-            } else if (tag == "JumpFall") {
-                Add(player, 0.0f);
             } else if (tag == "JumpDown") {
                 CrouchBonus(player);
             }
@@ -385,7 +390,6 @@ namespace
             last = pos;
             stillFrames = (dx * dx + dy * dy < 0.25f) ? stillFrames + 1 : 0;
             if (stillFrames == 20 && speed > baseSpeed) {
-                lastEvent = "stopped";
                 Reset(a_player);
             }
         }
