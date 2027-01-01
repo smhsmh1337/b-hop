@@ -36,6 +36,7 @@ namespace
         float jumpPenalty = 20.0f;    // % скорости за опоздание, один раз
         float groundFriction = 3.0f;  // как быстро гаснет разгон на земле
         float showHud = 1.0f;
+        float fixSpeedOnLoad = 1.0f;  // вернуть базовую скорость 100 при загрузке
         float hudX = 30.0f, hudY = 200.0f;
     } cfg;
 
@@ -62,6 +63,7 @@ namespace
         { "jumpWindowMs", &cfg.jumpWindowMs, Type::Float },
         { "jumpPenalty", &cfg.jumpPenalty, Type::Float },
         { "groundFriction", &cfg.groundFriction, Type::Float },
+        { "fixSpeedOnLoad", &cfg.fixSpeedOnLoad, Type::Bool },
         { "showHud", &cfg.showHud, Type::Bool },
         { "hudX", &cfg.hudX, Type::Float },
         { "hudY", &cfg.hudY, Type::Float },
@@ -162,6 +164,9 @@ namespace
         Slider("Crouch multiplier", cfg.crouchBoostMult, 0.0f, 5.0f);
         Slider("Crouch cooldown, jumps", cfg.crouchBoostCooldown, 0.0f, 20.0f);
 
+        bool fix = cfg.fixSpeedOnLoad != 0.0f;
+        if (ImGuiMCP::Checkbox("Reset base speed to 100 on load", &fix)) cfg.fixSpeedOnLoad = fix ? 1.0f : 0.0f;
+
         ImGuiMCP::Separator();
         if (ImGuiMCP::Button("Save")) SaveSettings();
         if (ImGuiMCP::Button("Reload from file")) LoadSettings();
@@ -183,11 +188,16 @@ namespace
     float pendingBoost = 0.0f;  // буст, ждущий следующего прыжка
     float launchTimer = 0.0f;   // сколько ещё секунд он доступен
 
+    float applied = 0.0f;  // сколько мод сейчас добавил к скорости
+
     void Apply(RE::PlayerCharacter* a_player)
     {
         hudSpeed = speed;
         auto* av = a_player->AsActorValueOwner();
-        av->SetActorValue(RE::ActorValue::kSpeedMult, speed);
+        // меняем только на свою разницу, чужие эффекты не трогаем
+        const float bonus = speed - baseSpeed;
+        av->ModActorValue(RE::ActorValue::kSpeedMult, bonus - applied);
+        applied = bonus;
         // заставляет игру пересчитать скорость движения
         av->ModActorValue(RE::ActorValue::kCarryWeight, 0.1f);
         av->ModActorValue(RE::ActorValue::kCarryWeight, -0.1f);
@@ -414,8 +424,16 @@ namespace
             LoadSettings();
             SKSE::GetTaskInterface()->AddTask([]() {
                 auto* p = RE::PlayerCharacter::GetSingleton();
-                baseSpeed = p->AsActorValueOwner()->GetActorValue(RE::ActorValue::kSpeedMult);
+                auto* av = p->AsActorValueOwner();
+                if (cfg.fixSpeedOnLoad != 0.0f) {
+                    av->SetBaseActorValue(RE::ActorValue::kSpeedMult, 100.0f);
+                }
+                baseSpeed = av->GetActorValue(RE::ActorValue::kSpeedMult);
                 speed = baseSpeed;
+                applied = 0.0f;
+                // заставляет игру пересчитать скорость движения
+                av->ModActorValue(RE::ActorValue::kCarryWeight, 0.1f);
+                av->ModActorValue(RE::ActorValue::kCarryWeight, -0.1f);
                 hudSpeed = baseSpeed;
                 pendingBoost = 0.0f;
                 launchTimer = 0.0f;
