@@ -35,9 +35,9 @@ namespace
         float crouchBoostMult = 1.0f;
         float crouchBoostCooldown = 0.0f;  // минимум прыжков между бонусами
         float jumpWindowMs = 75.0f;  // окно на следующий прыжок после приземления
-        float recoveryMult = 1.4f;     // recovery = jumpWindowMs * recoveryMult
-        float recoveryPenalty = 0.2f;  // какую долю скорости отнять
-        float showTiming = 1.0f;     // показывать своё время на экране
+        float groundFriction = 3.0f;  // как быстро гаснет разгон на земле
+        float showHud = 1.0f;
+        float hudX = 30.0f, hudY = 200.0f;
     } cfg;
 
     enum class Type { Float, Int, Bool };
@@ -63,9 +63,10 @@ namespace
         { "heightLaunchMult", &cfg.heightLaunchMult, Type::Float },
         { "launchWindow", &cfg.launchWindow, Type::Float },
         { "jumpWindowMs", &cfg.jumpWindowMs, Type::Float },
-        { "recoveryMult", &cfg.recoveryMult, Type::Float },
-        { "recoveryPenalty", &cfg.recoveryPenalty, Type::Float },
-        { "showTiming", &cfg.showTiming, Type::Bool },
+        { "groundFriction", &cfg.groundFriction, Type::Float },
+        { "showHud", &cfg.showHud, Type::Bool },
+        { "hudX", &cfg.hudX, Type::Float },
+        { "hudY", &cfg.hudY, Type::Float },
         { "crouchSpeedBoost", &cfg.crouchSpeedBoost, Type::Float },
         { "crouchBoostMult", &cfg.crouchBoostMult, Type::Float },
         { "crouchBoostCooldown", &cfg.crouchBoostCooldown, Type::Int },
@@ -108,6 +109,20 @@ namespace
         return static_cast<bool>(file);
     }
 
+    // ---- данные для HUD ----
+    float hudSpeed = 100.0f;
+    float lastJumpMs = 0.0f;
+    const char* lastEvent = "-";
+
+    void __stdcall RenderHud()
+    {
+        if (cfg.showHud == 0.0f || SKSEMenuFramework::IsAnyBlockingWindowOpened()) return;
+        const std::string text = "Speed: " + std::to_string(static_cast<int>(hudSpeed)) +
+            "   Jump: " + std::to_string(static_cast<int>(lastJumpMs)) + " ms   " + lastEvent;
+        ImGuiMCP::ImDrawListManager::AddText(ImGuiMCP::GetForegroundDrawList(),
+            ImGuiMCP::ImVec2{ cfg.hudX, cfg.hudY }, 0xFFFFFFFF, text.c_str());
+    }
+
     // ---- страница настроек в SKSE Menu Framework ----
 
     void Slider(const char* a_label, float& a_value, float a_min, float a_max)
@@ -133,10 +148,11 @@ namespace
         ImGuiMCP::Separator();
         ImGuiMCP::Text("Timing");
         Slider("Jump window, ms", cfg.jumpWindowMs, 30.0f, 500.0f);
-        Slider("Recovery multiplier", cfg.recoveryMult, 1.0f, 3.0f);
-        Slider("Recovery penalty (0.2 = 20%)", cfg.recoveryPenalty, 0.0f, 1.0f);
-        bool show = cfg.showTiming != 0.0f;
-        if (ImGuiMCP::Checkbox("Show timing", &show)) cfg.showTiming = show ? 1.0f : 0.0f;
+        Slider("Ground friction", cfg.groundFriction, 0.5f, 15.0f);
+        bool show = cfg.showHud != 0.0f;
+        if (ImGuiMCP::Checkbox("Show HUD", &show)) cfg.showHud = show ? 1.0f : 0.0f;
+        Slider("HUD X", cfg.hudX, 0.0f, 3000.0f);
+        Slider("HUD Y", cfg.hudY, 0.0f, 2000.0f);
 
         ImGuiMCP::Separator();
         ImGuiMCP::Text("Fall boost");
@@ -161,6 +177,7 @@ namespace
         if (!SKSEMenuFramework::IsInstalled()) return;
         SKSEMenuFramework::SetSection("My Bhop");
         SKSEMenuFramework::AddSectionItem("Settings", RenderMenu);
+        SKSEMenuFramework::AddHudElement(RenderHud);
     }
 
     float baseSpeed = 100.0f;   // обычный SpeedMult персонажа
@@ -172,6 +189,7 @@ namespace
 
     void Apply(RE::PlayerCharacter* a_player)
     {
+        hudSpeed = speed;
         auto* av = a_player->AsActorValueOwner();
         av->SetActorValue(RE::ActorValue::kSpeedMult, speed);
         // заставляет игру пересчитать скорость движения
@@ -194,68 +212,46 @@ namespace
         }
     }
 
-    bool waitingJump = false;  // приземлились и ждём следующий прыжок
-    float groundTime = 0.0f;   // секунд на земле после приземления
-    float takeoffGrace = 0.0f; // время на отрыв от земли после нажатия прыжка
+    bool waitingJump = false;  // были в воздухе, ждём следующий прыжок
+    float groundTime = 0.0f;   // секунд на земле
+    float applyTimer = 0.0f;
 
-    float RecoveryMs()
+    // Как в Quake: после окна разгон плавно гаснет, прыжок сохраняет остаток
+    void TrackGround(RE::PlayerCharacter* a_player, float a_delta)
     {
-        return cfg.jumpWindowMs * std::max(cfg.recoveryMult, 1.0f);
-    }
-
-    void TrackTiming(RE::PlayerCharacter* a_player, float a_delta)
-    {
-        static bool wasInAir = false;
         auto* controller = a_player->GetCharController();
         if (!controller) return;
         const auto state = controller->context.currentState;
-        const bool inAir = state == RE::hkpCharacterStateType::kInAir ||
-                           state == RE::hkpCharacterStateType::kJumping;
-
-        if (inAir) {
-            waitingJump = false;
+        if (state == RE::hkpCharacterStateType::kInAir ||
+            state == RE::hkpCharacterStateType::kJumping) {
+            waitingJump = true;
             groundTime = 0.0f;
-            takeoffGrace = 0.0f;
-        } else {
-            if (wasInAir) {
-                waitingJump = true;
-                groundTime = 0.0f;
-            } else {
-                groundTime += a_delta;
-            }
-            takeoffGrace = std::max(takeoffGrace - a_delta, 0.0f);
-
-            // Не зависит от событий анимации: долго на земле = разгона нет
-            if (takeoffGrace == 0.0f && speed > baseSpeed &&
-                groundTime * 1000.0f > RecoveryMs()) {
-                Reset(a_player);
-                if (cfg.showTiming != 0.0f) RE::DebugNotification("Bhop: reset");
-            }
-            if (groundTime > RecoveryMs() / 1000.0f + 0.5f) waitingJump = false;
+            return;
         }
-        wasInAir = inAir;
+
+        groundTime += a_delta;
+        if (speed <= baseSpeed || groundTime * 1000.0f <= cfg.jumpWindowMs) return;
+
+        speed = baseSpeed + (speed - baseSpeed) * std::exp(-cfg.groundFriction * a_delta);
+        const bool finished = speed - baseSpeed < 0.5f;
+        if (finished) {
+            speed = baseSpeed;
+            lastEvent = "friction";
+        }
+
+        // не чаще 20 раз в секунду, чтобы не дёргать игру каждый кадр
+        applyTimer += a_delta;
+        if (finished || applyTimer >= 0.05f) {
+            applyTimer = 0.0f;
+            Apply(a_player);
+        }
     }
 
-    // Проверяет тайминг в момент прыжка
-    void CheckTiming(RE::PlayerCharacter* a_player)
+    void MeasureJump()
     {
         if (!waitingJump) return;
         waitingJump = false;
-        const float ms = groundTime * 1000.0f;
-        const char* result = " - OK";
-
-        if (ms > RecoveryMs()) {
-            result = " - late";  // скорость уже сброшена
-        } else if (ms > cfg.jumpWindowMs) {
-            result = " - recovery";
-            // штраф, но не ниже обычной скорости персонажа
-            speed = std::max(speed * (1.0f - cfg.recoveryPenalty), baseSpeed);
-            Apply(a_player);
-        }
-
-        if (cfg.showTiming == 0.0f) return;
-        const std::string text = "Bhop: " + std::to_string(static_cast<int>(ms)) + " ms" + result;
-        RE::DebugNotification(text.c_str());
+        lastJumpMs = groundTime * 1000.0f;
     }
 
     // Запоминает высоту падения; буст выдаётся только следующим прыжком вовремя
@@ -355,8 +351,7 @@ namespace
             const auto& tag = a_event->tag;
 
             if (tag == "JumpUp") {
-                CheckTiming(player);
-                takeoffGrace = 0.4f;
+                MeasureJump();
                 jumpStart = player->GetPosition();
                 swing = 0.0f;
                 if (launchTimer > 0.0f && pendingBoost > 0.0f) {
@@ -380,7 +375,7 @@ namespace
         {
             func(a_player, a_delta);
             TrackMouse(a_player);
-            TrackTiming(a_player, a_delta);
+            TrackGround(a_player, a_delta);
             TrackFall(a_player, a_delta);
 
             static RE::NiPoint3 last;
@@ -389,7 +384,10 @@ namespace
             const float dy = pos.y - last.y;
             last = pos;
             stillFrames = (dx * dx + dy * dy < 0.25f) ? stillFrames + 1 : 0;
-            if (stillFrames == 20) Reset(a_player);
+            if (stillFrames == 20 && speed > baseSpeed) {
+                lastEvent = "stopped";
+                Reset(a_player);
+            }
         }
 
         static inline REL::Relocation<decltype(thunk)> func;
@@ -414,6 +412,7 @@ namespace
                 auto* p = RE::PlayerCharacter::GetSingleton();
                 baseSpeed = p->AsActorValueOwner()->GetActorValue(RE::ActorValue::kSpeedMult);
                 speed = baseSpeed;
+                hudSpeed = baseSpeed;
                 pendingBoost = 0.0f;
                 launchTimer = 0.0f;
                 p->AddAnimationGraphEventSink(AnimSink::Get());
