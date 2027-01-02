@@ -434,8 +434,14 @@ namespace
             LoadSettings();
             SKSE::GetTaskInterface()->AddTask([]() {
                 auto* p = RE::PlayerCharacter::GetSingleton();
-                baseSpeed = p->AsActorValueOwner()->GetBaseActorValue(RE::ActorValue::kSpeedMult);
+                auto* av = p->AsActorValueOwner();
+                // чиним значение, попавшее в сохранение (100 = обычный бег)
+                av->SetBaseActorValue(RE::ActorValue::kSpeedMult, 100.0f);
+                baseSpeed = 100.0f;
                 ResetState();
+                // заставляет игру пересчитать скорость движения
+                av->ModActorValue(RE::ActorValue::kCarryWeight, 0.1f);
+                av->ModActorValue(RE::ActorValue::kCarryWeight, -0.1f);
                 p->AddAnimationGraphEventSink(AnimSink::Get());
             });
             break;
