@@ -331,6 +331,36 @@ namespace
         swing += a_turn;
     }
 
+    float groundVelocity = 0.0f;  // горизонтальная скорость перед прыжком
+
+    // С оружием игра в прыжке берёт обычную скорость: возвращаем ту, что была на земле
+    void KeepWeaponMomentum(RE::PlayerCharacter* a_player,
+        RE::bhkCharacterController* a_controller, bool a_inAir)
+    {
+        if (speed <= baseSpeed || !a_player->AsActorState()->IsWeaponDrawn()) {
+            groundVelocity = 0.0f;
+            return;
+        }
+
+        RE::hkVector4 velocity;
+        a_controller->GetLinearVelocityImpl(velocity);
+        const float x = velocity.quad.m128_f32[0];
+        const float y = velocity.quad.m128_f32[1];
+        const float current = std::sqrt(x * x + y * y);
+
+        if (!a_inAir) {
+            groundVelocity = current;
+            return;
+        }
+        if (current < 0.01f || current >= groundVelocity) return;
+
+        // направление и вертикальная скорость остаются прежними
+        const float scale = groundVelocity / current;
+        velocity.quad.m128_f32[0] = x * scale;
+        velocity.quad.m128_f32[1] = y * scale;
+        a_controller->SetLinearVelocityImpl(velocity);
+    }
+
     class AnimSink : public RE::BSTEventSink<RE::BSAnimationGraphEvent>
     {
     public:
@@ -383,6 +413,7 @@ namespace
         penaltyDone = false;
         crouchWait = 0;
         swing = 0.0f;
+        groundVelocity = 0.0f;
     }
 
     // Запуск после того, как игра полностью загрузила персонажа
@@ -435,6 +466,7 @@ namespace
 
             TrackMouse(a_player, turn, inAir);
             TrackGround(a_player, a_delta, inAir);
+            KeepWeaponMomentum(a_player, controller, inAir);
             TrackFall(a_player, a_delta, inAir, onGround);
 
             if (speed <= baseSpeed) {
