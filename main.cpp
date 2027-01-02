@@ -36,7 +36,6 @@ namespace
         float jumpPenalty = 20.0f;    // % скорости за опоздание, один раз
         float groundFriction = 3.0f;  // как быстро гаснет разгон на земле
         float showHud = 1.0f;
-        float fixSpeedOnLoad = 1.0f;  // вернуть базовую скорость 100 при загрузке
         float hudX = 30.0f, hudY = 200.0f;
     } cfg;
 
@@ -63,7 +62,6 @@ namespace
         { "jumpWindowMs", &cfg.jumpWindowMs, Type::Float },
         { "jumpPenalty", &cfg.jumpPenalty, Type::Float },
         { "groundFriction", &cfg.groundFriction, Type::Float },
-        { "fixSpeedOnLoad", &cfg.fixSpeedOnLoad, Type::Bool },
         { "showHud", &cfg.showHud, Type::Bool },
         { "hudX", &cfg.hudX, Type::Float },
         { "hudY", &cfg.hudY, Type::Float },
@@ -164,9 +162,6 @@ namespace
         Slider("Crouch multiplier", cfg.crouchBoostMult, 0.0f, 5.0f);
         Slider("Crouch cooldown, jumps", cfg.crouchBoostCooldown, 0.0f, 20.0f);
 
-        bool fix = cfg.fixSpeedOnLoad != 0.0f;
-        if (ImGuiMCP::Checkbox("Reset base speed to 100 on load", &fix)) cfg.fixSpeedOnLoad = fix ? 1.0f : 0.0f;
-
         ImGuiMCP::Separator();
         if (ImGuiMCP::Button("Save")) SaveSettings();
         if (ImGuiMCP::Button("Reload from file")) LoadSettings();
@@ -185,19 +180,16 @@ namespace
     float speed = 100.0f;       // текущий набранный
     int stillFrames = 0;
     RE::NiPoint3 jumpStart;
+    bool wasInAir = false;      // для расчёта высоты падения
+    float peak = 0.0f;
     float pendingBoost = 0.0f;  // буст, ждущий следующего прыжка
     float launchTimer = 0.0f;   // сколько ещё секунд он доступен
-
-    float applied = 0.0f;  // сколько мод сейчас добавил к скорости
 
     void Apply(RE::PlayerCharacter* a_player)
     {
         hudSpeed = speed;
         auto* av = a_player->AsActorValueOwner();
-        // меняем только на свою разницу, чужие эффекты не трогаем
-        const float bonus = speed - baseSpeed;
-        av->ModActorValue(RE::ActorValue::kSpeedMult, bonus - applied);
-        applied = bonus;
+        av->SetActorValue(RE::ActorValue::kSpeedMult, speed);
         // заставляет игру пересчитать скорость движения
         av->ModActorValue(RE::ActorValue::kCarryWeight, 0.1f);
         av->ModActorValue(RE::ActorValue::kCarryWeight, -0.1f);
@@ -274,8 +266,6 @@ namespace
     // Запоминает высоту падения; буст выдаётся только следующим прыжком вовремя
     void TrackFall(RE::PlayerCharacter* a_player, float a_delta)
     {
-        static bool wasInAir = false;
-        static float peak = 0.0f;
 
         auto* controller = a_player->GetCharController();
         if (!controller) return;
@@ -407,6 +397,26 @@ namespace
         static inline REL::Relocation<decltype(thunk)> func;
     };
 
+    // Полный сброс: после загрузки мод как при первом запуске
+    void ResetState()
+    {
+        speed = baseSpeed;
+        hudSpeed = baseSpeed;
+        lastJumpMs = 0.0f;
+        stillFrames = 0;
+        jumpStart = {};
+        wasInAir = false;
+        peak = 0.0f;
+        pendingBoost = 0.0f;
+        launchTimer = 0.0f;
+        waitingJump = false;
+        groundTime = 0.0f;
+        applyTimer = 0.0f;
+        penaltyDone = false;
+        crouchWait = 0;
+        swing = 0.0f;
+    }
+
     void OnMessage(SKSE::MessagingInterface::Message* a_msg)
     {
         // все плагины уже загружены, можно подключаться к меню
@@ -424,19 +434,8 @@ namespace
             LoadSettings();
             SKSE::GetTaskInterface()->AddTask([]() {
                 auto* p = RE::PlayerCharacter::GetSingleton();
-                auto* av = p->AsActorValueOwner();
-                if (cfg.fixSpeedOnLoad != 0.0f) {
-                    av->SetBaseActorValue(RE::ActorValue::kSpeedMult, 100.0f);
-                }
-                baseSpeed = av->GetActorValue(RE::ActorValue::kSpeedMult);
-                speed = baseSpeed;
-                applied = 0.0f;
-                // заставляет игру пересчитать скорость движения
-                av->ModActorValue(RE::ActorValue::kCarryWeight, 0.1f);
-                av->ModActorValue(RE::ActorValue::kCarryWeight, -0.1f);
-                hudSpeed = baseSpeed;
-                pendingBoost = 0.0f;
-                launchTimer = 0.0f;
+                baseSpeed = p->AsActorValueOwner()->GetBaseActorValue(RE::ActorValue::kSpeedMult);
+                ResetState();
                 p->AddAnimationGraphEventSink(AnimSink::Get());
             });
             break;
