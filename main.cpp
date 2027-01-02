@@ -113,6 +113,8 @@ namespace
     // ---- данные для HUD ----
     float hudSpeed = 100.0f;
     float lastJumpMs = 0.0f;
+    float debugReal = 0.0f;  // настоящая скорость по смещению персонажа
+    float debugCtrl = 0.0f;  // скорость, которую сообщает контроллер
 
     void __stdcall RenderHud()
     {
@@ -123,6 +125,11 @@ namespace
             "   Jump: " + std::to_string(static_cast<int>(lastJumpMs)) + " ms";
         ImGuiMCP::ImDrawListManager::AddText(ImGuiMCP::GetForegroundDrawList(),
             ImGuiMCP::ImVec2{ cfg.hudX, cfg.hudY }, 0xFFFFFFFF, text.c_str());
+
+        const std::string debug = "Air  real: " + std::to_string(static_cast<int>(debugReal)) +
+            "   ctrl: " + std::to_string(static_cast<int>(debugCtrl * 100.0f));
+        ImGuiMCP::ImDrawListManager::AddText(ImGuiMCP::GetForegroundDrawList(),
+            ImGuiMCP::ImVec2{ cfg.hudX, cfg.hudY + 20.0f }, 0xFFFFFFFF, debug.c_str());
     }
 
     // ---- страница настроек в SKSE Menu Framework ----
@@ -457,6 +464,17 @@ namespace
             const float yaw = a_player->data.angle.z;
             const float turn = std::remainder(yaw - lastYaw, 6.2831853f);
             lastYaw = yaw;
+
+            // отладка: запоминаются значения из последнего кадра в воздухе
+            static RE::NiPoint3 debugLast;
+            const auto debugPos = a_player->GetPosition();
+            if (inAir && a_delta > 0.0f) {
+                debugReal = std::hypot(debugPos.x - debugLast.x, debugPos.y - debugLast.y) / a_delta;
+                RE::hkVector4 v;
+                controller->GetLinearVelocityImpl(v);
+                debugCtrl = std::hypot(v.quad.m128_f32[0], v.quad.m128_f32[1]);
+            }
+            debugLast = debugPos;
 
             // на земле без разгона делать нечего
             if (!inAir && !wasInAir && !waitingJump && speed <= baseSpeed &&
