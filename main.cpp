@@ -107,13 +107,18 @@ namespace
         return static_cast<bool>(file);
     }
 
+    bool ready = false;        // логика работает только в загруженной игре
+    float initDelay = 0.0f;    // > 0: ждём перед запуском после загрузки
+
     // ---- данные для HUD ----
     float hudSpeed = 100.0f;
     float lastJumpMs = 0.0f;
 
     void __stdcall RenderHud()
     {
-        if (cfg.showHud == 0.0f || SKSEMenuFramework::IsAnyBlockingWindowOpened()) return;
+        if (!ready || cfg.showHud == 0.0f || SKSEMenuFramework::IsAnyBlockingWindowOpened()) return;
+        auto* ui = RE::UI::GetSingleton();
+        if (!ui || ui->IsMenuOpen(RE::MainMenu::MENU_NAME)) return;
         const std::string text = "Speed: " + std::to_string(static_cast<int>(hudSpeed)) +
             "   Jump: " + std::to_string(static_cast<int>(lastJumpMs)) + " ms";
         ImGuiMCP::ImDrawListManager::AddText(ImGuiMCP::GetForegroundDrawList(),
@@ -354,7 +359,7 @@ namespace
             RE::BSTEventSource<RE::BSAnimationGraphEvent>*) override
         {
             auto* player = RE::PlayerCharacter::GetSingleton();
-            if (!a_event || !player) return RE::BSEventNotifyControl::kContinue;
+            if (!ready || !a_event || !player) return RE::BSEventNotifyControl::kContinue;
             const auto& tag = a_event->tag;
 
             if (tag == "JumpUp") {
@@ -371,30 +376,6 @@ namespace
             }
             return RE::BSEventNotifyControl::kContinue;
         }
-    };
-
-    // Сброс скорости, если игрок остановился
-    struct PlayerUpdate
-    {
-        static void thunk(RE::PlayerCharacter* a_player, float a_delta)
-        {
-            func(a_player, a_delta);
-            TrackMouse(a_player);
-            TrackGround(a_player, a_delta);
-            TrackFall(a_player, a_delta);
-
-            static RE::NiPoint3 last;
-            const auto pos = a_player->GetPosition();
-            const float dx = pos.x - last.x;
-            const float dy = pos.y - last.y;
-            last = pos;
-            stillFrames = (dx * dx + dy * dy < 0.25f) ? stillFrames + 1 : 0;
-            if (stillFrames == 20 && speed > baseSpeed) {
-                Reset(a_player);
-            }
-        }
-
-        static inline REL::Relocation<decltype(thunk)> func;
     };
 
     // Полный сброс: после загрузки мод как при первом запуске
@@ -417,6 +398,51 @@ namespace
         swing = 0.0f;
     }
 
+    // Запуск после того, как игра полностью загрузила персонажа
+    void InitPlayer(RE::PlayerCharacter* a_player)
+    {
+        baseSpeed = 100.0f;
+        ResetState();
+        // пишем в персонажа, только если в сохранении испорченная скорость
+        auto* av = a_player->AsActorValueOwner();
+        if (std::abs(av->GetBaseActorValue(RE::ActorValue::kSpeedMult) - baseSpeed) > 0.1f) {
+            av->SetBaseActorValue(RE::ActorValue::kSpeedMult, baseSpeed);
+            Apply(a_player);
+        }
+        a_player->AddAnimationGraphEventSink(AnimSink::Get());
+        ready = true;
+    }
+
+    // Сброс скорости, если игрок остановился
+    struct PlayerUpdate
+    {
+        static void thunk(RE::PlayerCharacter* a_player, float a_delta)
+        {
+            func(a_player, a_delta);
+
+            if (initDelay > 0.0f) {
+                initDelay -= a_delta;
+                if (initDelay <= 0.0f) InitPlayer(a_player);
+            }
+            if (!ready) return;
+            TrackMouse(a_player);
+            TrackGround(a_player, a_delta);
+            TrackFall(a_player, a_delta);
+
+            static RE::NiPoint3 last;
+            const auto pos = a_player->GetPosition();
+            const float dx = pos.x - last.x;
+            const float dy = pos.y - last.y;
+            last = pos;
+            stillFrames = (dx * dx + dy * dy < 0.25f) ? stillFrames + 1 : 0;
+            if (stillFrames == 20 && speed > baseSpeed) {
+                Reset(a_player);
+            }
+        }
+
+        static inline REL::Relocation<decltype(thunk)> func;
+    };
+
     void OnMessage(SKSE::MessagingInterface::Message* a_msg)
     {
         // все плагины уже загружены, можно подключаться к меню
@@ -425,28 +451,29 @@ namespace
             return;
         }
 
+        // хук ставим, когда данные игры уже загружены
+        if (a_msg->type == SKSE::MessagingInterface::kDataLoaded) {
+            REL::Relocation<std::uintptr_t> vtbl{ RE::VTABLE_PlayerCharacter[0] };
+            PlayerUpdate::func = vtbl.write_vfunc(0xAD, PlayerUpdate::thunk);
+            return;
+        }
+
         auto* player = RE::PlayerCharacter::GetSingleton();
         if (!player) return;
 
         switch (a_msg->type) {
+        case SKSE::MessagingInterface::kPreLoadGame:
+            ready = false;
+            initDelay = 0.0f;
+            break;
         case SKSE::MessagingInterface::kPostLoadGame:
         case SKSE::MessagingInterface::kNewGame:
             LoadSettings();
-            SKSE::GetTaskInterface()->AddTask([]() {
-                auto* p = RE::PlayerCharacter::GetSingleton();
-                auto* av = p->AsActorValueOwner();
-                // чиним значение, попавшее в сохранение (100 = обычный бег)
-                av->SetBaseActorValue(RE::ActorValue::kSpeedMult, 100.0f);
-                baseSpeed = 100.0f;
-                ResetState();
-                // заставляет игру пересчитать скорость движения
-                av->ModActorValue(RE::ActorValue::kCarryWeight, 0.1f);
-                av->ModActorValue(RE::ActorValue::kCarryWeight, -0.1f);
-                p->AddAnimationGraphEventSink(AnimSink::Get());
-            });
+            ready = false;
+            initDelay = 1.0f;
             break;
         case SKSE::MessagingInterface::kSaveGame:
-            Reset(player);  // чтобы разгон не попал в сохранение
+            if (ready) Reset(player);  // чтобы разгон не попал в сохранение
             break;
         }
     }
@@ -456,7 +483,5 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 {
     SKSE::Init(a_skse);
     LoadSettings();
-    REL::Relocation<std::uintptr_t> vtbl{ RE::VTABLE_PlayerCharacter[0] };
-    PlayerUpdate::func = vtbl.write_vfunc(0xAD, PlayerUpdate::thunk);
     return SKSE::GetMessagingInterface()->RegisterListener(OnMessage);
 }
