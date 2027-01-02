@@ -190,9 +190,14 @@ namespace
     float pendingBoost = 0.0f;  // буст, ждущий следующего прыжка
     float launchTimer = 0.0f;   // сколько ещё секунд он доступен
 
+    float written = 0.0f;  // последнее значение, переданное игре
+
     void Apply(RE::PlayerCharacter* a_player)
     {
         hudSpeed = speed;
+        // изменения меньше 1 не отправляем; возврат к обычной скорости - всегда
+        if (speed != baseSpeed && std::abs(speed - written) < 1.0f) return;
+        written = speed;
         auto* av = a_player->AsActorValueOwner();
         av->SetActorValue(RE::ActorValue::kSpeedMult, speed);
         // заставляет игру пересчитать скорость движения
@@ -220,13 +225,9 @@ namespace
     bool penaltyDone = false;
 
     // Как в Quake: после окна разгон плавно гаснет, прыжок сохраняет остаток
-    void TrackGround(RE::PlayerCharacter* a_player, float a_delta)
+    void TrackGround(RE::PlayerCharacter* a_player, float a_delta, bool a_inAir)
     {
-        auto* controller = a_player->GetCharController();
-        if (!controller) return;
-        const auto state = controller->context.currentState;
-        if (state == RE::hkpCharacterStateType::kInAir ||
-            state == RE::hkpCharacterStateType::kJumping) {
+        if (a_inAir) {
             waitingJump = true;
             penaltyDone = false;
             groundTime = 0.0f;
@@ -269,19 +270,13 @@ namespace
     }
 
     // Запоминает высоту падения; буст выдаётся только следующим прыжком вовремя
-    void TrackFall(RE::PlayerCharacter* a_player, float a_delta)
+    void TrackFall(RE::PlayerCharacter* a_player, float a_delta, bool a_inAir, bool a_onGround)
     {
-
-        auto* controller = a_player->GetCharController();
-        if (!controller) return;
-        const auto state = controller->context.currentState;
-        const bool inAir = state == RE::hkpCharacterStateType::kInAir ||
-                           state == RE::hkpCharacterStateType::kJumping;
         const float z = a_player->GetPositionZ();
 
-        if (inAir) {
+        if (a_inAir) {
             peak = wasInAir ? std::max(peak, z) : z;
-        } else if (wasInAir && state == RE::hkpCharacterStateType::kOnGround) {
+        } else if (wasInAir && a_onGround) {
             const float drop = peak - z;
             if (drop >= cfg.minHeightLaunch) {
                 pendingBoost = drop * cfg.heightLaunchMult * cfg.globalSpeedMult;
@@ -291,7 +286,7 @@ namespace
             launchTimer -= a_delta;
             if (launchTimer <= 0.0f) pendingBoost = 0.0f;
         }
-        wasInAir = inAir;
+        wasInAir = a_inAir;
     }
 
     int crouchWait = 0;  // сколько прыжков осталось ждать
@@ -322,27 +317,18 @@ namespace
     }
 
     // Следит за мышью в воздухе: смена направления начинает новый стрейф
-    void TrackMouse(RE::PlayerCharacter* a_player)
+    void TrackMouse(RE::PlayerCharacter* a_player, float a_turn, bool a_inAir)
     {
-        static float lastYaw = 0.0f;
-        const float yaw = a_player->data.angle.z;
-        const float turn = std::remainder(yaw - lastYaw, 6.2831853f);
-        lastYaw = yaw;
-
-        auto* controller = a_player->GetCharController();
-        if (!controller) return;
-        const auto state = controller->context.currentState;
-        if (state != RE::hkpCharacterStateType::kInAir &&
-            state != RE::hkpCharacterStateType::kJumping) {
+        if (!a_inAir) {
             if (swing != 0.0f) FinishStrafe(a_player);
             return;
         }
 
-        if (turn * swing < 0.0f) {
-            if (std::abs(turn) < 0.008f) return;  // мелкое дрожание мыши
+        if (a_turn * swing < 0.0f) {
+            if (std::abs(a_turn) < 0.008f) return;  // мелкое дрожание мыши
             FinishStrafe(a_player);
         }
-        swing += turn;
+        swing += a_turn;
     }
 
     class AnimSink : public RE::BSTEventSink<RE::BSAnimationGraphEvent>
@@ -382,6 +368,7 @@ namespace
     void ResetState()
     {
         speed = baseSpeed;
+        written = baseSpeed;
         hudSpeed = baseSpeed;
         lastJumpMs = 0.0f;
         stillFrames = 0;
@@ -425,19 +412,42 @@ namespace
                 if (initDelay <= 0.0f) InitPlayer(a_player);
             }
             if (!ready) return;
-            TrackMouse(a_player);
-            TrackGround(a_player, a_delta);
-            TrackFall(a_player, a_delta);
+            auto* controller = a_player->GetCharController();
+            if (!controller) return;
 
+            // состояние спрашиваем один раз за кадр
+            const auto state = controller->context.currentState;
+            const bool onGround = state == RE::hkpCharacterStateType::kOnGround;
+            const bool inAir = state == RE::hkpCharacterStateType::kInAir ||
+                               state == RE::hkpCharacterStateType::kJumping;
+
+            // поворот считаем всегда, иначе в первом кадре прыжка будет скачок
+            static float lastYaw = 0.0f;
+            const float yaw = a_player->data.angle.z;
+            const float turn = std::remainder(yaw - lastYaw, 6.2831853f);
+            lastYaw = yaw;
+
+            // на земле без разгона делать нечего
+            if (!inAir && !wasInAir && !waitingJump && speed <= baseSpeed &&
+                launchTimer <= 0.0f && swing == 0.0f) {
+                return;
+            }
+
+            TrackMouse(a_player, turn, inAir);
+            TrackGround(a_player, a_delta, inAir);
+            TrackFall(a_player, a_delta, inAir, onGround);
+
+            if (speed <= baseSpeed) {
+                stillFrames = 0;
+                return;
+            }
             static RE::NiPoint3 last;
             const auto pos = a_player->GetPosition();
             const float dx = pos.x - last.x;
             const float dy = pos.y - last.y;
             last = pos;
             stillFrames = (dx * dx + dy * dy < 0.25f) ? stillFrames + 1 : 0;
-            if (stillFrames == 20 && speed > baseSpeed) {
-                Reset(a_player);
-            }
+            if (stillFrames == 20) Reset(a_player);
         }
 
         static inline REL::Relocation<decltype(thunk)> func;
