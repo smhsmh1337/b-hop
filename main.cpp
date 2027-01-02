@@ -26,15 +26,15 @@ namespace
         float maxStrafeAngle = 95.0f;
         float strafeDeadzone = 15.0f;
         float strafeSpeedMult = 0.5f;
-        float minHeightLaunch = 140.0f;  // с какой высоты падения есть буст
-        float heightLaunchMult = 0.2f;   // скорость за единицу высоты
-        float launchWindow = 0.4f;       // секунд после приземления на прыжок
-        float crouchSpeedBoost = 32.0f;    // бонус за приземление в приседе
+        float minHeightLaunch = 140.0f;  // minimum fall height that grants a boost
+        float heightLaunchMult = 0.2f;   // speed per unit of height
+        float launchWindow = 0.4f;       // seconds after landing to jump
+        float crouchSpeedBoost = 32.0f;    // bonus for landing while crouched
         float crouchBoostMult = 1.0f;
-        float crouchBoostCooldown = 0.0f;  // минимум прыжков между бонусами
-        float jumpWindowMs = 75.0f;  // окно на следующий прыжок после приземления
-        float jumpPenalty = 20.0f;    // % скорости за опоздание, один раз
-        float groundFriction = 3.0f;  // как быстро гаснет разгон на земле
+        float crouchBoostCooldown = 0.0f;  // minimum jumps between bonuses
+        float jumpWindowMs = 75.0f;  // window for the next jump after landing
+        float jumpPenalty = 20.0f;    // % of speed lost for a late jump, once
+        float groundFriction = 3.0f;  // how fast the boost fades on the ground
         float showHud = 1.0f;
         float hudX = 30.0f, hudY = 200.0f;
     } cfg;
@@ -48,7 +48,7 @@ namespace
         Type type;
     };
 
-    // Все настройки: имена те же, что в .json
+    // All settings: names match the .json keys
     const Entry entries[] = {
         { "globalSpeedMult", &cfg.globalSpeedMult, Type::Float },
         { "maxSpeed", &cfg.maxSpeed, Type::Float },
@@ -107,14 +107,12 @@ namespace
         return static_cast<bool>(file);
     }
 
-    bool ready = false;        // логика работает только в загруженной игре
-    float initDelay = 0.0f;    // > 0: ждём перед запуском после загрузки
+    bool ready = false;        // logic runs only in a loaded game
+    float initDelay = 0.0f;    // > 0: waiting before start-up after a load
 
-    // ---- данные для HUD ----
+    // ---- HUD data ----
     float hudSpeed = 100.0f;
     float lastJumpMs = 0.0f;
-    float debugReal = 0.0f;  // настоящая скорость по смещению персонажа
-    float debugCtrl = 0.0f;  // скорость, которую сообщает контроллер
 
     void __stdcall RenderHud()
     {
@@ -125,14 +123,9 @@ namespace
             "   Jump: " + std::to_string(static_cast<int>(lastJumpMs)) + " ms";
         ImGuiMCP::ImDrawListManager::AddText(ImGuiMCP::GetForegroundDrawList(),
             ImGuiMCP::ImVec2{ cfg.hudX, cfg.hudY }, 0xFFFFFFFF, text.c_str());
-
-        const std::string debug = "Air  real: " + std::to_string(static_cast<int>(debugReal)) +
-            "   ctrl: " + std::to_string(static_cast<int>(debugCtrl * 100.0f));
-        ImGuiMCP::ImDrawListManager::AddText(ImGuiMCP::GetForegroundDrawList(),
-            ImGuiMCP::ImVec2{ cfg.hudX, cfg.hudY + 20.0f }, 0xFFFFFFFF, debug.c_str());
     }
 
-    // ---- страница настроек в SKSE Menu Framework ----
+    // ---- settings page in SKSE Menu Framework ----
 
     void Slider(const char* a_label, float& a_value, float a_min, float a_max)
     {
@@ -188,26 +181,26 @@ namespace
         SKSEMenuFramework::AddHudElement(RenderHud);
     }
 
-    float baseSpeed = 100.0f;   // обычный SpeedMult персонажа
-    float speed = 100.0f;       // текущий набранный
+    float baseSpeed = 100.0f;   // character's normal SpeedMult
+    float speed = 100.0f;       // current built-up speed
     int stillFrames = 0;
     RE::NiPoint3 jumpStart;
-    bool wasInAir = false;      // для расчёта высоты падения
+    bool wasInAir = false;      // for the fall height calculation
     float peak = 0.0f;
-    float pendingBoost = 0.0f;  // буст, ждущий следующего прыжка
-    float launchTimer = 0.0f;   // сколько ещё секунд он доступен
+    float pendingBoost = 0.0f;  // boost waiting for the next jump
+    float launchTimer = 0.0f;   // seconds it stays available
 
-    float written = 0.0f;  // последнее значение, переданное игре
+    float written = 0.0f;  // last value sent to the game
 
     void Apply(RE::PlayerCharacter* a_player)
     {
         hudSpeed = speed;
-        // изменения меньше 1 не отправляем; возврат к обычной скорости - всегда
+        // skip changes below 1; always apply the return to normal speed
         if (speed != baseSpeed && std::abs(speed - written) < 1.0f) return;
         written = speed;
         auto* av = a_player->AsActorValueOwner();
         av->SetActorValue(RE::ActorValue::kSpeedMult, speed);
-        // заставляет игру пересчитать скорость движения
+        // forces the game to recalculate movement speed
         av->ModActorValue(RE::ActorValue::kCarryWeight, 0.1f);
         av->ModActorValue(RE::ActorValue::kCarryWeight, -0.1f);
     }
@@ -226,12 +219,12 @@ namespace
         }
     }
 
-    bool waitingJump = false;  // были в воздухе, ждём следующий прыжок
-    float groundTime = 0.0f;   // секунд на земле
+    bool waitingJump = false;  // was airborne, waiting for the next jump
+    float groundTime = 0.0f;   // seconds on the ground
     float applyTimer = 0.0f;
     bool penaltyDone = false;
 
-    // Как в Quake: после окна разгон плавно гаснет, прыжок сохраняет остаток
+    // Quake-like: after the window the boost fades, a jump keeps what is left
     void TrackGround(RE::PlayerCharacter* a_player, float a_delta, bool a_inAir)
     {
         if (a_inAir) {
@@ -244,7 +237,7 @@ namespace
         groundTime += a_delta;
         if (groundTime * 1000.0f <= cfg.jumpWindowMs) return;
         if (speed <= baseSpeed) {
-            waitingJump = false;  // разгона нет, время прыжка не считаем
+            waitingJump = false;  // no boost, so don't time the jump
             return;
         }
 
@@ -252,7 +245,7 @@ namespace
             penaltyDone = true;
             const float keep = 1.0f - std::clamp(cfg.jumpPenalty, 0.0f, 100.0f) / 100.0f;
             speed = std::max(speed * keep, baseSpeed);
-            applyTimer = 0.05f;  // применить сразу
+            applyTimer = 0.05f;  // apply immediately
         }
 
         speed = baseSpeed + (speed - baseSpeed) * std::exp(-cfg.groundFriction * a_delta);
@@ -261,7 +254,7 @@ namespace
             speed = baseSpeed;
         }
 
-        // не чаще 20 раз в секунду, чтобы не дёргать игру каждый кадр
+        // at most 20 times per second, not every frame
         applyTimer += a_delta;
         if (finished || applyTimer >= 0.05f) {
             applyTimer = 0.0f;
@@ -276,7 +269,7 @@ namespace
         lastJumpMs = groundTime * 1000.0f;
     }
 
-    // Запоминает высоту падения; буст выдаётся только следующим прыжком вовремя
+    // Tracks fall height; the boost goes only to a well-timed next jump
     void TrackFall(RE::PlayerCharacter* a_player, float a_delta, bool a_inAir, bool a_onGround)
     {
         const float z = a_player->GetPositionZ();
@@ -296,7 +289,7 @@ namespace
         wasInAir = a_inAir;
     }
 
-    int crouchWait = 0;  // сколько прыжков осталось ждать
+    int crouchWait = 0;  // jumps left to wait
 
     void CrouchBonus(RE::PlayerCharacter* a_player)
     {
@@ -306,9 +299,9 @@ namespace
         crouchWait = static_cast<int>(cfg.crouchBoostCooldown);
     }
 
-    float swing = 0.0f;  // текущий поворот в одну сторону, радианы
+    float swing = 0.0f;  // current turn in one direction, radians
 
-    // Выдаёт бонус за законченный стрейф
+    // Grants the bonus for a finished strafe
     void FinishStrafe(RE::PlayerCharacter* a_player)
     {
         const float angle = std::abs(swing) * 57.29578f;
@@ -323,7 +316,7 @@ namespace
         Apply(a_player);
     }
 
-    // Следит за мышью в воздухе: смена направления начинает новый стрейф
+    // Watches the mouse in the air: changing direction starts a new strafe
     void TrackMouse(RE::PlayerCharacter* a_player, float a_turn, bool a_inAir)
     {
         if (!a_inAir) {
@@ -332,40 +325,10 @@ namespace
         }
 
         if (a_turn * swing < 0.0f) {
-            if (std::abs(a_turn) < 0.008f) return;  // мелкое дрожание мыши
+            if (std::abs(a_turn) < 0.008f) return;  // ignore small mouse jitter
             FinishStrafe(a_player);
         }
         swing += a_turn;
-    }
-
-    float groundVelocity = 0.0f;  // горизонтальная скорость перед прыжком
-
-    // С оружием игра в прыжке берёт обычную скорость: возвращаем ту, что была на земле
-    void KeepWeaponMomentum(RE::PlayerCharacter* a_player,
-        RE::bhkCharacterController* a_controller, bool a_inAir)
-    {
-        if (speed <= baseSpeed || !a_player->AsActorState()->IsWeaponDrawn()) {
-            groundVelocity = 0.0f;
-            return;
-        }
-
-        RE::hkVector4 velocity;
-        a_controller->GetLinearVelocityImpl(velocity);
-        const float x = velocity.quad.m128_f32[0];
-        const float y = velocity.quad.m128_f32[1];
-        const float current = std::sqrt(x * x + y * y);
-
-        if (!a_inAir) {
-            groundVelocity = current;
-            return;
-        }
-        if (current < 0.01f || current >= groundVelocity) return;
-
-        // направление и вертикальная скорость остаются прежними
-        const float scale = groundVelocity / current;
-        velocity.quad.m128_f32[0] = x * scale;
-        velocity.quad.m128_f32[1] = y * scale;
-        a_controller->SetLinearVelocityImpl(velocity);
     }
 
     class AnimSink : public RE::BSTEventSink<RE::BSAnimationGraphEvent>
@@ -401,7 +364,7 @@ namespace
         }
     };
 
-    // Полный сброс: после загрузки мод как при первом запуске
+    // Full reset: after a load the mod behaves like on first launch
     void ResetState()
     {
         speed = baseSpeed;
@@ -420,15 +383,14 @@ namespace
         penaltyDone = false;
         crouchWait = 0;
         swing = 0.0f;
-        groundVelocity = 0.0f;
     }
 
-    // Запуск после того, как игра полностью загрузила персонажа
+    // Runs once the game has fully loaded the character
     void InitPlayer(RE::PlayerCharacter* a_player)
     {
         baseSpeed = 100.0f;
         ResetState();
-        // пишем в персонажа, только если в сохранении испорченная скорость
+        // write to the character only if the save holds a broken speed
         auto* av = a_player->AsActorValueOwner();
         if (std::abs(av->GetBaseActorValue(RE::ActorValue::kSpeedMult) - baseSpeed) > 0.1f) {
             av->SetBaseActorValue(RE::ActorValue::kSpeedMult, baseSpeed);
@@ -438,7 +400,7 @@ namespace
         ready = true;
     }
 
-    // Сброс скорости, если игрок остановился
+    // Reset the speed if the player stops
     struct PlayerUpdate
     {
         static void thunk(RE::PlayerCharacter* a_player, float a_delta)
@@ -453,30 +415,19 @@ namespace
             auto* controller = a_player->GetCharController();
             if (!controller) return;
 
-            // состояние спрашиваем один раз за кадр
+            // query the state once per frame
             const auto state = controller->context.currentState;
             const bool onGround = state == RE::hkpCharacterStateType::kOnGround;
             const bool inAir = state == RE::hkpCharacterStateType::kInAir ||
                                state == RE::hkpCharacterStateType::kJumping;
 
-            // поворот считаем всегда, иначе в первом кадре прыжка будет скачок
+            // always track the turn, otherwise the first air frame jumps
             static float lastYaw = 0.0f;
             const float yaw = a_player->data.angle.z;
             const float turn = std::remainder(yaw - lastYaw, 6.2831853f);
             lastYaw = yaw;
 
-            // отладка: запоминаются значения из последнего кадра в воздухе
-            static RE::NiPoint3 debugLast;
-            const auto debugPos = a_player->GetPosition();
-            if (inAir && a_delta > 0.0f) {
-                debugReal = std::hypot(debugPos.x - debugLast.x, debugPos.y - debugLast.y) / a_delta;
-                RE::hkVector4 v;
-                controller->GetLinearVelocityImpl(v);
-                debugCtrl = std::hypot(v.quad.m128_f32[0], v.quad.m128_f32[1]);
-            }
-            debugLast = debugPos;
-
-            // на земле без разгона делать нечего
+            // nothing to do on the ground without a boost
             if (!inAir && !wasInAir && !waitingJump && speed <= baseSpeed &&
                 launchTimer <= 0.0f && swing == 0.0f) {
                 return;
@@ -484,7 +435,6 @@ namespace
 
             TrackMouse(a_player, turn, inAir);
             TrackGround(a_player, a_delta, inAir);
-            KeepWeaponMomentum(a_player, controller, inAir);
             TrackFall(a_player, a_delta, inAir, onGround);
 
             if (speed <= baseSpeed) {
@@ -505,13 +455,13 @@ namespace
 
     void OnMessage(SKSE::MessagingInterface::Message* a_msg)
     {
-        // все плагины уже загружены, можно подключаться к меню
+        // all plugins are loaded, safe to hook into the menu
         if (a_msg->type == SKSE::MessagingInterface::kPostLoad) {
             RegisterMenu();
             return;
         }
 
-        // хук ставим, когда данные игры уже загружены
+        // install the hook once game data is loaded
         if (a_msg->type == SKSE::MessagingInterface::kDataLoaded) {
             REL::Relocation<std::uintptr_t> vtbl{ RE::VTABLE_PlayerCharacter[0] };
             PlayerUpdate::func = vtbl.write_vfunc(0xAD, PlayerUpdate::thunk);
@@ -530,10 +480,10 @@ namespace
         case SKSE::MessagingInterface::kNewGame:
             LoadSettings();
             ready = false;
-            initDelay = 1.0f;
+            initDelay = 2.0f;
             break;
         case SKSE::MessagingInterface::kSaveGame:
-            if (ready) Reset(player);  // чтобы разгон не попал в сохранение
+            if (ready) Reset(player);  // keep the boost out of the save file
             break;
         }
     }
